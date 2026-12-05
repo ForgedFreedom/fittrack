@@ -1,7 +1,7 @@
 import { getState, updateSettings, mergeStates, replaceState } from '../store.js';
 import { current as currentProfile, rename } from '../profiles.js';
 import { esc, dateKey, num } from '../util.js';
-import { icons, toast, confirmSheet, speak, unlockAudio, voices, setAudioMode } from '../ui.js';
+import { icons, toast, confirmSheet, speak, unlockAudio, voices, setAudioMode, beep } from '../ui.js';
 import * as sync from '../sync.js';
 
 let syncError = '';
@@ -100,7 +100,13 @@ export function render() {
           <option value="mix" ${st.otherAudio === 'mix' ? 'selected' : ''}>Keep it playing at full volume</option>
         </select></label>
       <p class="small muted">Start your music, then tap Test voice to check. "Keep it playing" is silent when the iPhone's Ring/Silent switch is set to silent. Needs iOS 17 or later.</p>
-      <button class="btn small" data-act="testVoice">${icons.sound} Test voice</button>
+      <div class="btn-row">
+        <button class="btn small" data-act="testVoice">${icons.sound} Test voice</button>
+        <button class="btn small" data-act="testBeep">Test beep</button>
+      </div>
+      <p class="small muted">Audio sharing: ${navigator.audioSession
+        ? `supported (mode: ${esc(navigator.audioSession.type)})`
+        : 'not supported on this device (needs iOS 17 or later)'}</p>
       <p class="small muted">Announces rest, what's next, "Get ready" and "Go", using your phone's built-in voice. Turn the volume up. On iPhone, speech may be silent while the Ring/Silent switch is set to silent.</p>
       <p class="small muted">When on, the next timed set starts by itself after the rest countdown, with a short "Get ready" countdown first. When off, you tap Start for each set. You can stop the auto-start on the rest screen anytime.</p>
     </section>
@@ -176,6 +182,12 @@ export const actions = {
   disconnect() {
     sync.disconnect();
     toast('Disconnected. Data stays on this phone.');
+  },
+  testBeep() {
+    unlockAudio();
+    setAudioMode(getState().settings.otherAudio);
+    beep(2);
+    return false;
   },
   testVoice() {
     unlockAudio();
