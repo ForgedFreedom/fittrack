@@ -85,6 +85,9 @@ function releaseSoon(ms) {
 }
 
 export function unlockAudio() {
+  // Ask to share with other audio right before the sound channel starts, every time:
+  // the one iPhone test where beeps played alongside Music had this order.
+  setAudioMode();
   try {
     audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state !== 'running') audioCtx.resume();
@@ -126,6 +129,7 @@ export function speak(text, prefs = {}) {
 export async function beep(times = 1) {
   if (!audioCtx) return;
   clearTimeout(idleTimer);
+  setAudioMode();
   try { if (audioCtx.state !== 'running') await audioCtx.resume(); } catch { /* ignore */ }
   for (let i = 0; i < times; i++) {
     const t = audioCtx.currentTime + i * 0.25;
