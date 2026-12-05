@@ -76,7 +76,7 @@ function itemsByDay() {
 
 function adherence(days = 30) {
   const today = dateKey();
-  return list('plans').filter((p) => p.active).map((p) => {
+  return list('plans').filter((p) => p.active && p.kind !== 'run').map((p) => { // run programs show their own progress
     let due = 0, done = 0;
     for (let i = 0; i < days; i++) {
       const d = addDays(today, -i);

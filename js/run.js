@@ -1,7 +1,7 @@
 // Run programs: build up to a target pace (e.g. an 8:00 mile) over a day-by-day schedule.
 // Pure logic (no screen code): paces, treadmill speeds, workout templates, segments.
 
-import { daysBetween, addDays } from './util.js';
+import { addDays } from './util.js';
 
 // Paces are seconds per unit (mile or km). Speed work is relative to the target:
 // for an 8:00 target it's 6:30 (390/480), and it scales for other targets.
@@ -61,24 +61,9 @@ export const standardProgram = () => [
   d('easy', 0, 900), d('rest'), d('trial'),
 ];
 
-// ---- days & schedule --------------------------------------------------------------------
-
-// 1-based day number for a date, or 0 before the start / beyond the end.
-export function dayNumber(plan, key) {
-  if (!plan.startDate || key < plan.startDate) return 0;
-  const n = daysBetween(plan.startDate, key) + 1;
-  return n <= plan.program.length ? n : 0;
-}
+// ---- days -------------------------------------------------------------------------------------
 
 export const dayAt = (plan, n) => (n ? plan.program[n - 1] : null);
-export const isFinished = (plan, key) => !!plan.startDate && daysBetween(plan.startDate, key) >= plan.program.length;
-export const dateOfDay = (plan, n) => addDays(plan.startDate, n - 1);
-
-// Next non-rest day after day n (for "Next:" hints on rest days).
-export function nextWorkoutDay(plan, n) {
-  for (let k = n + 1; k <= plan.program.length; k++) if (plan.program[k - 1].type !== 'rest') return k;
-  return 0;
-}
 
 const fmtMin = (secs) => (secs % 60 ? paceText(secs) : `${secs / 60} min`);
 const fmtSec = (secs) => (secs < 60 ? `${secs}s` : secs % 60 ? paceText(secs) : `${secs / 60} min`);
@@ -165,3 +150,58 @@ export function estimateDistance(segs, trialSecs = 0, unit = 'mi') {
 
 // Display speed for a segment: walking speeds are fixed, running speeds come from the pace.
 export const segSpeed = (seg) => seg.speed ?? speedOf(seg.pace);
+
+// ---- progress -------------------------------------------------------------------------------
+// A program is a checklist done in order. Finished days keep the date you did them; "up next"
+// is the first day not done; later days get planned dates, one a day from the next one.
+// A rest day counts as taken once the day after your last finished day has gone by, or it is
+// marked skipped if you chose to go straight on. Missed days simply wait: nothing is moved.
+//
+// sessions: this program's sessions (current cycle). A session with run.done marks its day
+// done; one with run.rest marks a rest day that was skipped.
+export function programState(plan, sessions, today) {
+  const n = plan.program.length;
+  const done = new Map(); // day -> the session that finished it (a workout beats a rest mark)
+  for (const s of sessions) {
+    if (!s.run?.done || s.run.day > n) continue;
+    if (!done.has(s.run.day) || done.get(s.run.day).run.rest) done.set(s.run.day, s);
+  }
+  const last = done.size ? Math.max(...done.keys()) : 0;
+  let cursor = null; // date of your most recent finished day
+  for (const s of done.values()) if (!cursor || s.date > cursor) cursor = s.date;
+
+  const days = [];
+  for (let d = 1; d <= last; d++) {
+    const s = done.get(d);
+    if (s && !s.run.rest) days.push({ n: d, status: 'done', date: s.date, session: s });
+    else days.push({ n: d, status: 'skipped', date: s?.date || null }); // rest skipped, or passed over
+  }
+  let next = 0, nextDate = null, planned = null;
+  for (let d = last + 1; d <= n; d++) {
+    const type = plan.program[d - 1].type;
+    if (!next) {
+      const due = cursor ? addDays(cursor, 1) : plan.startDate || today;
+      if (type === 'rest' && due < today) { days.push({ n: d, status: 'rested', date: due }); cursor = due; continue; }
+      next = d;
+      nextDate = due < today ? today : due;
+      planned = nextDate;
+      days.push({ n: d, status: 'next', date: nextDate });
+      continue;
+    }
+    planned = addDays(planned, 1);
+    days.push({ n: d, status: 'upcoming', date: planned });
+  }
+  const doneToday = [...done.values()].filter((s) => s.date === today && !s.run.rest).map((s) => s.run.day).sort((a, b) => a - b);
+  return {
+    days, next, nextDate, doneToday,
+    nextType: next ? plan.program[next - 1].type : null,
+    finished: !next,
+    started: done.size > 0,
+  };
+}
+
+// The first workout (non-rest) day at or after day `from`, or 0.
+export function workoutFrom(plan, from) {
+  for (let d = from; d && d <= plan.program.length; d++) if (plan.program[d - 1].type !== 'rest') return d;
+  return 0;
+}

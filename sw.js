@@ -1,6 +1,6 @@
 // Offline support: cache the app files, serve them cache-first, and refresh
 // the cache in the background. Bump VERSION whenever you deploy changes.
-const VERSION = 'fittrack-v18.1';
+const VERSION = 'fittrack-v19';
 const FILES = [
   './',
   'index.html',

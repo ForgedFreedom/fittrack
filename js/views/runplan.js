@@ -1,22 +1,28 @@
 // Run programs: the program editor (#/run-plan/<id>) and the day's run screen
 // (shown by the workout route when a session belongs to a run program).
 
-import { get, getState, list, upsert, remove, startSession, runSessionFor } from '../store.js';
-import { esc, dateKey, num, prettyDate, addDays, uid } from '../util.js';
+import { get, getState, list, upsert, remove, runSessions, skipRestsTo } from '../store.js';
+import { esc, dateKey, num, prettyDate, uid } from '../util.js';
 import { icons, sheet, toast, confirmSheet, speak, unlockAudio } from '../ui.js';
 import { backLink } from './common.js';
 import { Draft } from '../drafts.js';
 import { runIntervals } from '../intervals.js';
 import {
   TEMPLATES, EDITABLE, standardProgram, parsePace, paceText, speedText, paces, describeDay,
-  segmentsFor, totalSecs, estimateDistance, dayNumber, dayAt, dateOfDay, segSpeed, speedUnit, nextWorkoutDay, SHIFT_DEFAULT,
+  segmentsFor, totalSecs, estimateDistance, dayAt, segSpeed, speedUnit, SHIFT_DEFAULT, programState, workoutFrom,
 } from '../run.js';
 
-// A program day that was missed yesterday (a workout day, not done), or 0.
-export function missedYesterday(plan, key = dateKey()) {
-  const m = dayNumber(plan, addDays(key, -1));
-  if (!m || dayAt(plan, m).type === 'rest') return 0;
-  return runSessionFor(plan, m)?.run.done ? 0 : m;
+// Progress of a saved program as of today (see programState in run.js).
+export const progressOf = (plan, key = dateKey()) => programState(plan, plan.id ? runSessions(plan) : [], key);
+
+const shortDate = (key) => (key === dateKey() ? 'today' : prettyDate(key));
+
+// "Do day 5 now" (or "Skip rest, do day 5 now"): go straight on to the next workout.
+export function doNowButton(plan, st = progressOf(plan), primary = false) {
+  const target = workoutFrom(plan, st.next);
+  if (!target) return '';
+  const skipsRest = st.nextType === 'rest';
+  return `<button class="btn ${primary ? 'primary' : 'small'}" data-act="runDoNow" data-plan="${plan.id}">${icons.play} ${skipsRest ? 'Skip rest, do' : 'Do'} day ${target} now: ${esc(describeDay(dayAt(plan, target)))}</button>`;
 }
 
 const unitLabel = (u) => (u === 'km' ? 'km' : 'mile');
@@ -55,22 +61,27 @@ function setPath(obj, path, value) {
   o[keys[keys.length - 1]] = value;
 }
 
-// The finished session for a program day, if any.
-const doneSession = (plan, n) => { const x = runSessionFor(plan, n); return x?.run.done ? x : null; };
+// Status line for one day: done (with the date you did it), rest taken/skipped, up next, planned.
+function dayStatus(p) {
+  if (!p) return '';
+  switch (p.status) {
+    case 'done': return `<span class="ok small">${icons.check} Done ${esc(prettyDate(p.date))}${p.session.run.mileTime ? ` · mile ${paceText(p.session.run.mileTime)}` : ''}</span>`;
+    case 'skipped': return '<span class="muted small">Skipped</span>';
+    case 'rested': return `<span class="muted small">Rested ${esc(prettyDate(p.date))}</span>`;
+    case 'next': return `<span class="small"><span class="tag">Up next</span> ${esc(shortDate(p.date))}</span>`;
+    default: return `<span class="muted small">Planned ${esc(prettyDate(p.date))}</span>`;
+  }
+}
 
-function dayRow(day, i) {
+function dayRow(day, i, state) {
   const n = i + 1;
-  const date = draft.startDate ? dateOfDay(draft, n) : '';
-  const s = draft.id ? doneSession(draft, n) : null;
-  const done = !!s;
-  const isToday = date === dateKey();
   const fields = EDITABLE[day.type] || [];
   const t = TEMPLATES[day.type];
   return `
-    <div class="run-day ${day.type === 'rest' ? 'rest' : ''}">
+    <div class="run-day ${day.type === 'rest' ? 'rest' : ''} ${state.days[i]?.status === 'next' ? 'is-next' : ''}">
       <div class="run-day-head">
-        <span><b>Day ${n}</b> <span class="muted small">${date ? esc(prettyDate(date)) : ''}</span>${isToday ? ' <span class="tag">Today</span>' : ''}</span>
-        ${done ? `<span class="ok small">${icons.check} Done${s.run.mileTime ? ` · mile ${paceText(s.run.mileTime)}` : ''}</span>` : ''}
+        <span><b>Day ${n}</b></span>
+        ${dayStatus(state.days[i])}
       </div>
       <div class="run-day-fields">
         <select data-bind="program.${i}.type" aria-label="Day ${n} workout">
@@ -95,7 +106,7 @@ export const editView = {
     ed.persist();
     const d = draft;
     const u = d.paceUnit || 'mi';
-    const n = dayNumber(d, dateKey());
+    const state = progressOf(d);
     return `
       ${backLink('#/plans', 'Plans')}
       <header class="page-head"><h1>${d.id ? 'Run program' : 'New run program'}</h1>
@@ -118,19 +129,17 @@ export const editView = {
         <p class="muted small">Adds a short "Speed up" / "Slow down" countdown before each run and walk, so every interval is timed at full speed. Use 0 outdoors.</p>
         <label class="field"><span>Name</span>
           <input data-bind="name" value="${esc(d.name)}" autocomplete="off"></label>
-        <div class="field-grid">
-          <label class="field"><span>Start date (day 1)</span>
-            <input type="date" data-bind="startDate" value="${esc(d.startDate || '')}"></label>
-          <label class="field inline"><span>Active</span>
-            <span class="switch"><input type="checkbox" data-bind="active" ${d.active ? 'checked' : ''}><span></span></span></label>
-        </div>
+        <label class="field"><span>Start date</span>
+          <input type="date" data-bind="startDate" value="${esc(d.startDate || '')}"></label>
+        <p class="muted small">Day 1 can be done from this date. After that, each day follows the one before.</p>
+        <label class="field inline"><span>Active</span>
+          <span class="switch"><input type="checkbox" data-bind="active" ${d.active ? 'checked' : ''}><span></span></span></label>
       </section>
 
-      ${d.id && n && dayAt(d, n).type !== 'rest' ? `
-        <button class="btn primary wide" data-act="startRunToday" data-plan="${d.id}">${icons.play} Start today's run · Day ${n}: ${esc(describeDay(dayAt(d, n)))}</button>` : ''}
-      <h2 class="section-title">${d.program.length} days${n ? ` · today is day ${n}` : ''}</h2>
+      ${d.id && !state.finished ? `<div class="btn-col">${doNowButton(d, state, true)}</div>` : ''}
+      <h2 class="section-title">${d.program.length} days · ${state.finished ? 'finished' : `up next: day ${state.next}`}</h2>
       <section class="card run-days">
-        ${d.program.map(dayRow).join('')}
+        ${d.program.map((day, i) => dayRow(day, i, state)).join('')}
         <div class="btn-row">
           <button class="btn small" data-act="runAddDay">${icons.plus} Add a day</button>
           <button class="btn small" data-act="runRemoveDay" ${d.program.length <= 1 ? 'disabled' : ''}>Remove last day</button>
@@ -206,7 +215,7 @@ export const editView = {
       if (!(await confirmSheet('Restart the program?', 'Day 1 becomes today and every day starts fresh. Runs you logged stay in Walks & runs.', 'Restart'))) return;
       draft.cycle = uid(); // a new round of the program: earlier "done" marks don't carry over
       draft.startDate = dateKey();
-      if (editView.commit()) toast('Program restarted: day 1 is today');
+      if (editView.commit()) toast('Program restarted: day 1 is up next');
     },
     async deleteRunPlan() {
       if (!(await confirmSheet('Delete program?', `"${draft.name}" will be removed. Runs you logged stay in Walks & runs.`, 'Delete', true))) return;
@@ -260,7 +269,7 @@ export function renderRunSession(s) {
       <section class="card done-card">
         <p class="ok">${icons.check} <b>Done</b></p>
         ${act ? `<p class="small">${act.distance ? `${act.distance} ${u}` : ''}${act.duration ? ` · ${Math.round(act.duration / 60)} min` : ''}</p>` : ''}
-        ${nextNowButton(plan, s)}
+        ${s.date === dateKey() && !progressOf(plan).finished ? doNowButton(plan) : ''}
         ${s.run.mileTime ? `<p><b>Mile time: ${paceText(s.run.mileTime)}</b> <span class="muted small">(goal ${paceText(Math.round(plan.pace * (u === 'km' ? 1.609 : 1)))})</span></p>` : ''}
       </section>` : ''}
 
@@ -274,14 +283,6 @@ export function renderRunSession(s) {
         <button class="btn ghost danger-text" data-act="deleteSession">Delete this workout</button>
       </div>`
     : '<section class="card"><p>Rest day. Recovery is part of getting faster.</p></section>'}`;
-}
-
-// After finishing today's day: offer to do the next workout day now as well.
-export function nextNowButton(plan, s) {
-  const today = dayNumber(plan, dateKey());
-  if (!s?.run.done || s.run.day !== today) return '';
-  const next = nextWorkoutDay(plan, today);
-  return next ? `<button class="btn small" data-act="runAdvance" data-plan="${plan.id}">${icons.play} Do day ${next} now: ${esc(describeDay(dayAt(plan, next)))}</button>` : '';
 }
 
 // Which program day a session is: fixed once done; otherwise follows the program's dates.
@@ -349,24 +350,12 @@ export const runActions = {
   },
   logRunManual({ el }) { return logRunSheet(get('sessions', el.dataset.id), null); },
 
-  startRunToday({ el }) {
-    // Save edits first, so the run uses what's on screen.
+  // Start the next workout now; rest days before it are marked skipped.
+  runDoNow({ el }) {
+    // On the program screen, save edits first so the run uses what's on screen.
     if (location.hash.startsWith('#/run-plan/') && editView.isDirty() && !editView.commit()) return false;
-    const s = startSession(el.dataset.plan, dateKey());
-    location.hash = `#/workout/${s.id}`;
-    return false;
-  },
-
-  // Finished today's day and want more: move the program up so the next workout is today, and start it.
-  runAdvance({ el }) {
-    const plan = get('plans', el.dataset.plan);
-    const next = nextWorkoutDay(plan, dayNumber(plan, dateKey()));
-    if (!next) return false;
-    plan.startDate = addDays(dateKey(), -(next - 1));
-    upsert('plans', plan);
-    const s = startSession(plan.id, dateKey());
-    location.hash = `#/workout/${s.id}`;
-    toast(`Day ${next} is up. The rest of the program moves up too.`, 3500);
+    const s = skipRestsTo(get('plans', el.dataset.plan), dateKey());
+    if (s) location.hash = `#/workout/${s.id}`;
     return false;
   },
 
@@ -380,34 +369,16 @@ export const runActions = {
     toast('Program restarted: day 1 is today');
   },
 
-  // Rest day: pull the schedule forward so the next workout is today.
-  runDoNextToday({ el }) {
-    const plan = get('plans', el.dataset.plan);
-    const next = nextWorkoutDay(plan, dayNumber(plan, dateKey()));
-    if (!next) return;
-    plan.startDate = addDays(dateKey(), -(next - 1));
-    upsert('plans', plan);
-    toast(`Schedule moved up: day ${next} is today`, 3500);
-  },
-
-  // Missed yesterday: push the schedule back a day so yesterday's workout is today.
-  runPushBack({ el }) {
-    const plan = get('plans', el.dataset.plan);
-    plan.startDate = addDays(plan.startDate, 1);
-    upsert('plans', plan);
-    toast(`Schedule moved back a day: day ${dayNumber(plan, dateKey())} is today`, 3500);
-  },
 };
 
 // Today / Plans helpers -----------------------------------------------------------------------
 
 // Where a run program is today: { state: 'before'|'workout'|'rest'|'finished', n, day }
 export function programStatus(plan, key = dateKey()) {
-  if (!plan.startDate || key < plan.startDate) return { state: 'before', n: 0 };
-  const n = dayNumber(plan, key);
-  if (!n) return { state: 'finished', n: plan.program.length };
-  const day = dayAt(plan, n);
-  return { state: day.type === 'rest' ? 'rest' : 'workout', n, day };
+  const st = progressOf(plan, key);
+  if (st.finished) return { state: 'finished', n: plan.program.length, st };
+  if (!st.started && plan.startDate > key) return { state: 'before', n: 0, st };
+  return { state: st.nextType === 'rest' ? 'rest' : 'workout', n: st.next, day: dayAt(plan, st.next), st };
 }
 
 export function bestMile(plan) {

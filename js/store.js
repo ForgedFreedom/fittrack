@@ -4,7 +4,7 @@
 
 import { uid, now, dateKey, parseDateKey, daysBetween } from './util.js';
 import { seedData, SEED_TIME } from './seed.js';
-import { dayNumber, dayAt } from './run.js';
+import { programState } from './run.js';
 
 // Each profile (person) has its own blob: fittrack:data:v1:<profileId>.
 const keyFor = (profileId) => `fittrack:data:v1:${profileId}`;
@@ -128,10 +128,10 @@ export function mergeStates(local, remote) {
 // plan.days: array of weekday numbers (0=Sun). Empty = every day.
 export function isScheduled(plan, key = dateKey()) {
   if (!plan.active) return false;
-  // Run programs: a workout is due on each non-rest day of the program.
+  // Run programs: due when the up-next day is a workout planned for that date.
   if (plan.kind === 'run') {
-    const day = dayAt(plan, dayNumber(plan, key));
-    return !!day && day.type !== 'rest';
+    const st = programState(plan, runSessions(plan), key);
+    return !!st.next && st.nextType !== 'rest' && st.nextDate === key;
   }
   if (plan.startDate && key < plan.startDate) return false;
   if (!plan.days?.length) return true;
@@ -175,7 +175,11 @@ export const timerOn = (item) => item.timer !== false;
 
 export function sessionFor(planId, key = dateKey()) {
   const plan = get('plans', planId);
-  if (plan?.kind === 'run') return runSessionFor(plan, dayNumber(plan, key));
+  if (plan?.kind === 'run') {
+    // A run program's workout on that date (one finished that day first).
+    const on = runSessions(plan).filter((s) => s.date === key && !s.run.rest);
+    return on.find((s) => s.run.done) || on[0] || null;
+  }
   const matches = list('sessions').filter((s) => s.planId === planId && s.date === key);
   if (!matches.length) return null;
   return matches.sort((a, b) => setCount(b) - setCount(a))[0];
@@ -183,10 +187,22 @@ export function sessionFor(planId, key = dateKey()) {
 
 // Run programs track sessions by program day (not date), so two days can be done on
 // one date. `cycle` separates a restarted program from its earlier run.
+export const runSessions = (plan) =>
+  list('sessions').filter((s) => s.planId === plan.id && s.run && (s.run.cycle ?? null) === (plan.cycle ?? null));
+
 export function runSessionFor(plan, n) {
   if (!n) return null;
-  const all = list('sessions').filter((s) => s.planId === plan.id && s.run?.day === n && (s.run.cycle ?? null) === (plan.cycle ?? null));
+  const all = runSessions(plan).filter((s) => s.run.day === n && !s.run.rest);
   return all.find((s) => s.run.done) || all[0] || null;
+}
+
+// Go straight on to the next workout: any rest days before it are marked skipped (today).
+export function skipRestsTo(plan, key = dateKey()) {
+  const st = programState(plan, runSessions(plan), key);
+  for (let d = st.next; d && plan.program[d - 1]?.type === 'rest'; d++) {
+    upsert('sessions', { planId: plan.id, date: key, items: [], run: { day: d, done: true, rest: true, cycle: plan.cycle ?? null } });
+  }
+  return startSession(plan.id, key);
 }
 
 const setCount = (s) => s.items.reduce((n, it) => n + it.sets.length, 0);
@@ -216,10 +232,13 @@ function buildItems(plan, key, existing = []) {
 
 export function startSession(planId, key = dateKey()) {
   const plan = get('plans', planId);
-  const existing = sessionFor(planId, key);
   if (plan.kind === 'run') {
+    // Always the up-next day (a rest day can't be started: see skipRestsTo).
+    const st = programState(plan, runSessions(plan), key);
+    if (!st.next || st.nextType === 'rest') return null;
+    const existing = runSessionFor(plan, st.next);
     if (!existing) {
-      return upsert('sessions', { planId, date: key, startedAt: now(), items: [], run: { day: dayNumber(plan, key), done: false, cycle: plan.cycle ?? null } });
+      return upsert('sessions', { planId, date: key, startedAt: now(), items: [], run: { day: st.next, done: false, cycle: plan.cycle ?? null } });
     }
     // Opened earlier but not done: it's being done today.
     if (!existing.run.done && existing.date !== key) {
@@ -228,6 +247,7 @@ export function startSession(planId, key = dateKey()) {
     }
     return existing;
   }
+  const existing = sessionFor(planId, key);
   if (existing) {
     // Refresh targets in case the plan was edited.
     existing.items = buildItems(plan, key, existing.items);
@@ -257,7 +277,7 @@ export function sessionProgress(s) {
 }
 
 export const sessionComplete = (s) =>
-  s.run ? !!s.run.done : s.items.length > 0 && s.items.every(itemDone);
+  s.run ? !!s.run.done && !s.run.rest : s.items.length > 0 && s.items.every(itemDone);
 
 // ---- single exercises (no plan) ----------------------------------------------------
 // One "single exercises" session per day; exercises are added to it as you go.

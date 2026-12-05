@@ -418,3 +418,4 @@ body.no-tabs .unsaved-bar { bottom: calc(env(safe-area-inset-bottom) + 12px); }
 .run-timer.kind-shift { background: color-mix(in srgb, var(--warn) 22%, var(--bg)); }
 .run-timer.kind-shift .rt-label { color: var(--warn); }
 .rt-top span:last-child { font-variant-numeric: tabular-nums; }
+.run-day.is-next { background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 10px; padding: 8px; margin: -8px -8px 0; }

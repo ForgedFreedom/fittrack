@@ -1,4 +1,4 @@
-import { list, isScheduled, sessionFor, sessionProgress, sessionComplete, startSession, getState, rampPct, planWeek, adhocFor, addAdhocExercise } from '../store.js';
+import { list, isScheduled, sessionFor, sessionProgress, sessionComplete, startSession, getState, rampPct, planWeek, adhocFor, addAdhocExercise, runSessionFor } from '../store.js';
 import { esc, dateKey, prettyDate } from '../util.js';
 import { icons, sheet, toast } from '../ui.js';
 import { inbox, accept, dismiss } from '../share.js';
@@ -8,46 +8,54 @@ import { summary } from '../stats.js';
 import { progressBar, scheduleText, streaks, emptyState } from './common.js';
 import { exerciseOptions } from './plans.js';
 import { activitySheet, weightSheet, activityText } from './logsheets.js';
-import { programStatus, bestMile, missedYesterday, nextNowButton } from './runplan.js';
-import { describeDay, dayAt, dateOfDay, nextWorkoutDay, paceText, segmentsFor, totalSecs } from '../run.js';
+import { programStatus, bestMile, doNowButton } from './runplan.js';
+import { describeDay, dayAt, paceText, segmentsFor, totalSecs, workoutFrom } from '../run.js';
 
-// "Missed day 4 yesterday? Do it today" (pushes the program back a day).
-function missedNote(plan) {
-  const m = missedYesterday(plan);
-  return m ? `
-    <p class="small missed">Missed day ${m} yesterday (${esc(describeDay(dayAt(plan, m)))})?
-      <button class="btn small" data-act="runPushBack" data-plan="${plan.id}">Do it today</button></p>` : '';
-}
-
-// Run programs on a rest day, before they start, or once finished.
-function runInfoCard(plan, today) {
-  const st = programStatus(plan, today);
+// A run program on Today: what's up next, rest days, done-for-today, finished.
+function runCard(plan, today) {
+  const status = programStatus(plan, today);
+  const st = status.st;
   const len = plan.program.length;
+  const n = st.next;
+  const day = n ? dayAt(plan, n) : null;
+  const doneToday = st.doneToday.length ? runSessionFor(plan, st.doneToday.at(-1)) : null;
   let body;
-  if (st.state === 'rest') {
-    const next = nextWorkoutDay(plan, st.n);
-    body = `<p class="muted small">Rest day · day ${st.n} of ${len}</p>
-      ${next ? `<p class="small">Next: ${esc(describeDay(dayAt(plan, next)))}, ${esc(prettyDate(dateOfDay(plan, next)))}</p>
-        <button class="btn small" data-act="runDoNextToday" data-plan="${plan.id}">${icons.play} Do the next workout today</button>` : ''}
-      ${missedNote(plan)}`;
-  } else if (st.state === 'before') {
-    body = `<p class="muted small">Starts ${esc(prettyDate(plan.startDate))} · day 1: ${esc(describeDay(dayAt(plan, 1)))}</p>`;
-  } else {
+  if (status.state === 'finished') {
     const best = bestMile(plan);
     body = `<p class="small">🎉 Program finished${best ? ` · best mile <b>${paceText(best)}</b> (goal ${paceText(plan.pace)})` : ''}</p>
       <button class="btn small" data-act="runRestartPlan" data-plan="${plan.id}">Restart program</button>
       <p class="muted small">Tip: edit the program first to set a faster target pace.</p>`;
+  } else if (status.state === 'before') {
+    body = `<p class="muted small">Starts ${esc(prettyDate(plan.startDate))} · day 1: ${esc(describeDay(dayAt(plan, 1)))}</p>
+      ${doNowButton(plan, st)}`;
+  } else if (doneToday) {
+    // Already did today's workout: show it, what's next, and the option to keep going.
+    body = `<p class="ok small">${icons.check} Done today: day ${st.doneToday.join(' and ')}</p>
+      <p class="small">Next: ${day.type === 'rest' ? `rest day (day ${n})` : `day ${n}, ${esc(describeDay(day))}`} · ${esc(prettyDate(st.nextDate))}</p>
+      <div class="btn-row"><a class="btn" href="#/workout/${doneToday.id}">View</a>${doNowButton(plan, st)}</div>`;
+  } else if (day.type === 'rest') {
+    const w = workoutFrom(plan, n);
+    body = `<p class="small">Rest day today (day ${n} of ${len}).</p>
+      ${w ? `<p class="muted small">Next: day ${w}, ${esc(describeDay(dayAt(plan, w)))}</p>` : ''}
+      ${doNowButton(plan, st)}`;
+  } else {
+    const s = runSessionFor(plan, n);
+    const mins = Math.round(totalSecs(segmentsFor(plan, day)) / 60);
+    body = `<p class="small">${esc(describeDay(day))} <span class="muted">· about ${mins} min</span></p>
+      <button class="btn primary" data-act="openPlanToday" data-plan="${plan.id}">${icons.play} ${s ? 'Continue' : 'Start'}</button>`;
   }
   return `
-    <section class="card plan-card">
-      <div class="card-head"><h3><span class="tag">Run</span> ${esc(plan.name)}</h3></div>
+    <section class="card plan-card ${doneToday ? 'done' : ''}">
+      <div class="card-head">
+        <h3><span class="tag">Run</span> ${esc(plan.name)}</h3>
+        <span class="muted small">${status.state === 'finished' ? 'Finished' : `Day ${n} of ${len}`}</span>
+      </div>
       ${body}
-      <a class="btn" href="#/run-plan/${plan.id}">View program</a>
+      <a class="small" href="#/run-plan/${plan.id}">View program ›</a>
     </section>`;
 }
 
 function planCard(plan, today, scheduled) {
-  if (plan.kind === 'run') return runCard(plan, today);
   const s = sessionFor(plan.id, today);
   const frac = s ? sessionProgress(s) : 0;
   const done = s && sessionComplete(s);
@@ -109,30 +117,13 @@ function householdSection() {
     </div>`;
 }
 
-function runCard(plan, today) {
-  const s = sessionFor(plan.id, today);
-  const done = s && sessionComplete(s);
-  const st = programStatus(plan, today);
-  const mins = Math.round(totalSecs(segmentsFor(plan, st.day)) / 60);
-  return `
-    <section class="card plan-card ${done ? 'done' : ''}">
-      <div class="card-head">
-        <h3><span class="tag">Run</span> ${esc(plan.name)}</h3>
-        <span class="muted small">Day ${st.n} of ${plan.program.length}</span>
-      </div>
-      <p class="small">${esc(describeDay(st.day))} <span class="muted">· about ${mins} min</span></p>
-      ${done ? nextNowButton(plan, s) : missedNote(plan)}
-      <button class="btn ${done ? '' : 'primary'}" data-act="openPlanToday" data-plan="${plan.id}">${done ? `${icons.check} Done. View` : `${icons.play} Start`}</button>
-    </section>`;
-}
-
 export function render() {
   const today = dateKey();
   const name = getState().settings.name;
   const active = list('plans').filter((p) => p.active);
-  const due = active.filter((p) => isScheduled(p, today));
-  const other = active.filter((p) => !isScheduled(p, today) && p.kind !== 'run');
-  const runInfo = active.filter((p) => p.kind === 'run' && !isScheduled(p, today));
+  const runs = active.filter((p) => p.kind === 'run');
+  const due = active.filter((p) => p.kind !== 'run' && isScheduled(p, today));
+  const other = active.filter((p) => p.kind !== 'run' && !isScheduled(p, today));
   const adhoc = adhocFor(today);
   const acts = list('activities').filter((a) => a.date === today);
   const { current, best } = streaks();
@@ -174,12 +165,13 @@ export function render() {
     ${householdSection()}
 
     <h2 class="section-title">Today</h2>
+    ${runs.map((p) => runCard(p, today)).join('')}
     ${due.length
       ? due.map((p) => planCard(p, today, true)).join('')
+      : runs.length ? ''
       : active.length
         ? emptyState(other.length ? 'No plans scheduled today. Enjoy the rest day, or pick one below.' : 'Nothing scheduled today. Enjoy the rest day.')
         : emptyState('No active plans yet.', `<a class="btn primary" href="#/plans">Choose a plan</a>`)}
-    ${runInfo.map((p) => runInfoCard(p, today)).join('')}
 
     ${adhoc?.items.length ? `
       <section class="card">
@@ -205,7 +197,7 @@ export function render() {
 export const actions = {
   openPlanToday({ el }) {
     const s = startSession(el.dataset.plan, dateKey());
-    location.hash = `#/workout/${s.id}`;
+    if (s) location.hash = `#/workout/${s.id}`;
   },
 
   async logSingleExercise() {
