@@ -109,7 +109,7 @@ export function render() {
       <label class="field inline"><span>Read exercises aloud</span>
         <span class="switch"><input type="checkbox" data-setting="voice" ${st.voice !== false ? "checked" : ""}><span></span></span></label>
       ${voiceFields(st)}
-      <p class="small muted">With music playing: the beeps play alongside your music (they're silent while the Ring/Silent switch is set to silent). On iPhone the voice can pause your music; if it does, turn off "Read exercises aloud" to keep the music going with beeps only.</p>
+      <p class="small muted">Note: on iPhone, FitTrack's voice and beeps pause music or other audio playing in another app, and it won't resume on its own. iOS doesn't let web apps share audio; a native app version could.</p>
       <div class="btn-row">
         <button class="btn small" data-act="testVoice">${icons.sound} Test voice</button>
         <button class="btn small" data-act="testBeep">Test beep</button>
