@@ -67,12 +67,12 @@ export async function confirmSheet(title, message, okLabel = 'OK', danger = fals
 // iOS only allows audio after a tap, so call unlockAudio() inside tap handlers.
 
 let audioCtx;
-// How FitTrack's sounds treat other apps' audio (e.g. Music), on iOS 17+ (Audio Session API):
-//   'duck': other audio is lowered while we talk or beep, then comes back;
-//   'mix':  we play alongside it (iOS then mutes us when the Ring/Silent switch is on silent).
-export function setAudioMode(mode) {
+// Play alongside other apps' audio (e.g. Music) instead of interrupting it (iOS 17+,
+// Audio Session API). Tested on iPhone: "ambient" mixes our beeps with Music; "transient"
+// stopped Music for good. Note: iOS mutes "ambient" sound when the Ring/Silent switch is on silent.
+export function setAudioMode() {
   try {
-    if (navigator.audioSession) navigator.audioSession.type = mode === 'mix' ? 'ambient' : 'transient';
+    if (navigator.audioSession) navigator.audioSession.type = 'ambient';
   } catch { /* not supported */ }
 }
 
@@ -108,15 +108,42 @@ export const voices = () => window.speechSynthesis?.getVoices() || [];
 // `prefs` is the settings object: voiceName (blank = phone default) and voiceRate.
 export function speak(text, prefs = {}) {
   if (!text || !window.speechSynthesis) return;
-  setAudioMode(prefs.otherAudio);
+  setAudioMode();
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     const v = prefs.voiceName && voices().find((x) => x.name === prefs.voiceName);
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = navigator.language || 'en-US';
     u.rate = prefs.voiceRate || 1.05;
+    // Experiment: keep a silent sound playing on the mixing channel while the voice talks,
+    // in the hope that iOS then mixes the voice with Music too instead of stopping it.
+    holdMixing(true);
+    current = u;
+    // Only the latest phrase ends the hold (a phrase cut off by a newer one also reports an end).
+    u.onend = u.onerror = () => { if (current === u) holdMixing(false); };
     speechSynthesis.speak(u);
   } catch { /* no speech */ }
+}
+
+let silent = null;
+let current = null; // the phrase being spoken
+function holdMixing(on) {
+  if (!audioCtx) return;
+  if (on) {
+    clearTimeout(idleTimer);
+    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+    if (silent) return;
+    const buf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate); // 1 s of silence
+    silent = audioCtx.createBufferSource();
+    silent.buffer = buf;
+    silent.loop = true;
+    silent.connect(audioCtx.destination);
+    silent.start();
+  } else {
+    try { silent?.stop(); } catch { /* already stopped */ }
+    silent = null;
+    releaseSoon(500);
+  }
 }
 
 export async function beep(times = 1) {

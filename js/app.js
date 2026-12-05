@@ -195,7 +195,8 @@ document.addEventListener('visibilitychange', () => {
 
 migrateLegacy();
 const me = currentProfile();
-if (me) { load(me.id); setAudioMode(getState().settings.otherAudio); }
+if (me) load(me.id);
+setAudioMode();
 renderTabs();
 addEventListener('hashchange', navigate);
 if (!location.hash) history.replaceState(null, '', '#/today');

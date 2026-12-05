@@ -109,12 +109,7 @@ export function render() {
       <label class="field inline"><span>Read exercises aloud</span>
         <span class="switch"><input type="checkbox" data-setting="voice" ${st.voice !== false ? "checked" : ""}><span></span></span></label>
       ${voiceFields(st)}
-      <label class="field"><span>When music or other audio is playing</span>
-        <select data-setting="otherAudio">
-          <option value="duck" ${st.otherAudio !== 'mix' ? 'selected' : ''}>Lower it while talking, then bring it back</option>
-          <option value="mix" ${st.otherAudio === 'mix' ? 'selected' : ''}>Keep it playing at full volume</option>
-        </select></label>
-      <p class="small muted">Start your music, then tap Test voice to check. "Keep it playing" is silent when the iPhone's Ring/Silent switch is set to silent. Needs iOS 17 or later.</p>
+      <p class="small muted">With music playing: the beeps play alongside your music (they're silent while the Ring/Silent switch is set to silent). On iPhone the voice can pause your music; if it does, turn off "Read exercises aloud" to keep the music going with beeps only.</p>
       <div class="btn-row">
         <button class="btn small" data-act="testVoice">${icons.sound} Test voice</button>
         <button class="btn small" data-act="testBeep">Test beep</button>
@@ -163,8 +158,7 @@ export function onSetting(el) {
     : el.value.trim();
   updateSettings({ [key]: value });
   // Hear the new voice or speed right away.
-  if (key === 'otherAudio') setAudioMode(value);
-  if (key === 'voiceName' || key === 'voiceRate' || key === 'otherAudio') { unlockAudio(); speak(SAMPLE, getState().settings); }
+  if (key === 'voiceName' || key === 'voiceRate') { unlockAudio(); speak(SAMPLE, getState().settings); }
   if (key === 'name' && value) rename(currentProfile().id, value);
   return false;
 }
@@ -201,7 +195,7 @@ export const actions = {
   },
   testBeep() {
     unlockAudio();
-    setAudioMode(getState().settings.otherAudio);
+    setAudioMode();
     beep(2);
     return false;
   },
