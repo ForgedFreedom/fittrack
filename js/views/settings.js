@@ -58,6 +58,21 @@ function voiceFields(st) {
     <p class="small muted">Want a more natural voice? On iPhone: Settings → Accessibility → Read &amp; Speak → Voices → English (older iOS: Spoken Content), download an "Enhanced" or "Premium" voice, then fully close and reopen FitTrack. Tip: search Settings for "Voices". (Siri's own voices aren't available to web apps.)</p>`;
 }
 
+// The app version is the offline cache's name (e.g. fittrack-v15), read once and kept.
+let appVersion = '';
+function versionText() {
+  if (!appVersion && window.caches) {
+    caches.keys().then((keys) => {
+      const v = keys.filter((k) => k.startsWith('fittrack-v')).sort((a, b) => +b.slice(10) - +a.slice(10))[0];
+      if (!v) return;
+      appVersion = `FitTrack version ${v.slice(9)}`;
+      const el = document.getElementById('app-version');
+      if (el) el.textContent = appVersion;
+    }).catch(() => {});
+  }
+  return appVersion;
+}
+
 export function render() {
   const st = getState().settings;
   return `
@@ -131,6 +146,7 @@ export function render() {
     <div class="btn-col">
       <button class="btn ghost danger-text" data-act="resetAll">Erase all data on this phone</button>
     </div>
+    <p class="small muted" id="app-version">${versionText()}</p>
   `;
 }
 

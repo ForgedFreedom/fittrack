@@ -209,14 +209,26 @@ const pendingToast = sessionStorage.getItem('fittrack:toast');
 if (pendingToast) { sessionStorage.removeItem('fittrack:toast'); toast(pendingToast, 3500); }
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // When a new version takes over, reload into it, but never mid-timer or with unsaved
+  // edits: then it waits until the app next comes back to the screen.
+  const hadController = !!navigator.serviceWorker.controller;
+  let updatePending = false;
+  let reloading = false;
+  const applyUpdate = () => {
+    if (reloading || !hadController) return;
+    const busy = document.getElementById('overlay').classList.contains('open') || current?.view.isDirty?.();
+    if (busy) { updatePending = true; return; }
+    reloading = true;
+    sessionStorage.setItem('fittrack:toast', 'Updated to the latest version');
+    location.reload();
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', applyUpdate);
   navigator.serviceWorker.register('sw.js').then((reg) => {
-    reg.addEventListener('updatefound', () => {
-      const w = reg.installing;
-      w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) {
-          toast('Update ready. Reopen the app to use it.', 5000);
-        }
-      });
+    // Home-screen apps rarely check for updates on their own: check whenever the app is opened.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (updatePending) applyUpdate();
+      reg.update().catch(() => {});
     });
   });
 }
