@@ -1,8 +1,8 @@
 // App shell: hash router, event delegation, background sync.
 
-import { load, onChange } from './store.js';
+import { load, onChange, getState } from './store.js';
 import { current as currentProfile, migrateLegacy } from './profiles.js';
-import { icons, toast, sheet } from './ui.js';
+import { icons, toast, sheet, setAudioMode } from './ui.js';
 import * as sync from './sync.js';
 import * as today from './views/today.js';
 import * as workout from './views/workout.js';
@@ -195,7 +195,7 @@ document.addEventListener('visibilitychange', () => {
 
 migrateLegacy();
 const me = currentProfile();
-if (me) load(me.id);
+if (me) { load(me.id); setAudioMode(getState().settings.otherAudio); }
 renderTabs();
 addEventListener('hashchange', navigate);
 if (!location.hash) history.replaceState(null, '', '#/today');

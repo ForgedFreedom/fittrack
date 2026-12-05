@@ -67,10 +67,28 @@ export async function confirmSheet(title, message, okLabel = 'OK', danger = fals
 // iOS only allows audio after a tap, so call unlockAudio() inside tap handlers.
 
 let audioCtx;
+// How FitTrack's sounds treat other apps' audio (e.g. Music), on iOS 17+ (Audio Session API):
+//   'duck': other audio is lowered while we talk or beep, then comes back;
+//   'mix':  we play alongside it (iOS then mutes us when the Ring/Silent switch is on silent).
+export function setAudioMode(mode) {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = mode === 'mix' ? 'ambient' : 'transient';
+  } catch { /* not supported */ }
+}
+
+// Switch the beep channel off when it's idle, so iOS knows we're done and lets other
+// audio (Music) come back, instead of FitTrack holding on to the audio.
+let idleTimer;
+function releaseSoon(ms) {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { audioCtx?.suspend?.().catch(() => {}); }, ms);
+}
+
 export function unlockAudio() {
   try {
     audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (audioCtx.state !== 'running') audioCtx.resume();
+    releaseSoon(1000);
   } catch { /* no audio */ }
   // iOS also only lets a page talk after it has spoken once from a tap.
   if (!speechPrimed && window.speechSynthesis) {
@@ -90,6 +108,7 @@ export const voices = () => window.speechSynthesis?.getVoices() || [];
 // `prefs` is the settings object: voiceName (blank = phone default) and voiceRate.
 export function speak(text, prefs = {}) {
   if (!text || !window.speechSynthesis) return;
+  setAudioMode(prefs.otherAudio);
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -100,8 +119,10 @@ export function speak(text, prefs = {}) {
   } catch { /* no speech */ }
 }
 
-export function beep(times = 1) {
+export async function beep(times = 1) {
   if (!audioCtx) return;
+  clearTimeout(idleTimer);
+  try { if (audioCtx.state !== 'running') await audioCtx.resume(); } catch { /* ignore */ }
   for (let i = 0; i < times; i++) {
     const t = audioCtx.currentTime + i * 0.25;
     const osc = audioCtx.createOscillator();
@@ -115,6 +136,7 @@ export function beep(times = 1) {
     osc.stop(t + 0.2);
   }
   navigator.vibrate?.(200);
+  releaseSoon(times * 250 + 500);
 }
 
 // ---- wake lock: keep the screen on during timers -----------------------------------
