@@ -115,36 +115,13 @@ export function speak(text, prefs = {}) {
     const v = prefs.voiceName && voices().find((x) => x.name === prefs.voiceName);
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = navigator.language || 'en-US';
     u.rate = prefs.voiceRate || 1.05;
-    // Experiment: keep a silent sound playing on the mixing channel while the voice talks,
-    // in the hope that iOS then mixes the voice with Music too instead of stopping it.
-    holdMixing(true);
-    current = u;
-    // Only the latest phrase ends the hold (a phrase cut off by a newer one also reports an end).
-    u.onend = u.onerror = () => { if (current === u) holdMixing(false); };
+    // Note: on iPhone the built-in voice always takes over the audio and stops Music,
+    // whatever the audio session asks for (tested: plain, and holding a silent sound on
+    // the mixing channel, which also made later beeps stop Music, so it was removed).
     speechSynthesis.speak(u);
   } catch { /* no speech */ }
 }
 
-let silent = null;
-let current = null; // the phrase being spoken
-function holdMixing(on) {
-  if (!audioCtx) return;
-  if (on) {
-    clearTimeout(idleTimer);
-    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
-    if (silent) return;
-    const buf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate); // 1 s of silence
-    silent = audioCtx.createBufferSource();
-    silent.buffer = buf;
-    silent.loop = true;
-    silent.connect(audioCtx.destination);
-    silent.start();
-  } else {
-    try { silent?.stop(); } catch { /* already stopped */ }
-    silent = null;
-    releaseSoon(500);
-  }
-}
 
 export async function beep(times = 1) {
   if (!audioCtx) return;
