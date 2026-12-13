@@ -42,18 +42,26 @@ const nextText = (seg, unit) =>
   seg ? `Next: ${seg.label}${seg.secs ? ` ${clock(seg.secs)}` : ''} · ${segSpeed(seg)} ${speedUnit(unit)}` : 'Last one!';
 
 /**
- * runIntervals({ title, segments, unit, say, onExit })
- * onExit({ finished, elapsed, trialSecs }) when the session ends (finished, or ended early).
+ * runIntervals({ title, segments, unit, say, onExit, onState, resume })
+ * onExit({ finished, workDone, elapsed, trialSecs }) when the session ends (finished, or ended early).
+ * onState(state | null): where the workout is, saved by the caller so it can be picked up again
+ * if iOS closes the app mid-workout (null once it has ended). resume: a saved state to continue.
  */
-export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
+let stopCurrent = null; // only one guided workout at a time
+
+export function runIntervals({ title, segments, unit = 'mi', say, onExit, onState, resume }) {
+  stopCurrent?.();
   unlockAudio();
   keepAwake(true);
   const root = document.getElementById('overlay');
   const total = totalSecs(segments);
-  const spent = segments.map(() => 0);   // seconds spent in each segment
-  let idx = 0;
-  let segStart = Date.now();
-  let pausedAt = 0;
+  const spent = resume?.spent?.slice() || segments.map(() => 0);   // seconds spent in each segment
+  let idx = resume?.idx || 0;
+  let segStart = resume?.segStart || Date.now();
+  let pausedAt = resume?.pausedAt || 0;
+  const save = () => { if (!ended) onState?.({ idx, segStart, pausedAt, spent }); };
+  const saveOnHide = () => { if (document.visibilityState === 'hidden') save(); };
+  document.addEventListener('visibilitychange', saveOnHide);
   let raf = 0;
   let ended = false;
   let endArmed = 0;
@@ -82,7 +90,7 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
 
   const segElapsed = () => ((pausedAt || Date.now()) - segStart) / 1000;
 
-  function showSegment() {
+  function showSegment(quiet = false) {
     const seg = segments[idx];
     box.className = `run-timer kind-${seg.kind}`;
     $('label').textContent = seg.label.toUpperCase();
@@ -103,7 +111,8 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     const upcoming = segments.slice(idx + 1).find((n) => n.kind !== 'shift');
     $('next').textContent = nextText(upcoming, unit);
     $('skip').textContent = seg.secs ? 'Skip ⏭' : 'Finished mile ✓';
-    say(cue(seg, unit, segments[idx - 1]));
+    if (!quiet) say(cue(seg, unit, segments[idx - 1]));
+    save();
   }
 
   function advance(silent = false) {
@@ -119,6 +128,7 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
   function finish(finished) {
     if (ended) return;
     ended = true;
+    stopCurrent = null;
     if (!finished && idx < segments.length) spent[idx] = segElapsed();
     // Ending during the cool-down still counts as finished: all the running is done.
     if (!finished && segments.slice(idx).every((x) => x.kind === 'cooldown' || x.kind === 'shift')) finished = true;
@@ -127,6 +137,8 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     const work = segments.filter(isWork).length;
     const workDone = work ? segments.slice(0, finished ? segments.length : idx + 1).filter(isWork).length / work : 1;
     cancelAnimationFrame(raf);
+    document.removeEventListener('visibilitychange', saveOnHide);
+    onState?.(null);
     root.classList.remove('open');
     root.innerHTML = '';
     keepAwake(false);
@@ -140,8 +152,16 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     });
   }
 
+  // Stop quietly (no onExit; its saved place is kept for resuming).
+  stopCurrent = () => {
+    ended = true;
+    cancelAnimationFrame(raf);
+    document.removeEventListener('visibilitychange', saveOnHide);
+  };
+
   function tick() {
     if (ended) return;
+    if (!box.isConnected) return stopCurrent(); // something else took over the screen
     let seg = segments[idx];
     // Catch up if timed segments ran out while the screen wasn't updating.
     let skipped = 0;
@@ -185,6 +205,7 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     unlockAudio();
     if (pausedAt) { segStart += Date.now() - pausedAt; pausedAt = 0; $('pause').textContent = 'Pause'; say('Go'); }
     else { pausedAt = Date.now(); $('pause').textContent = 'Resume'; say('Paused'); }
+    save();
   });
   $('skip').addEventListener('click', () => { unlockAudio(); advance(); });
   // Ending needs a second tap, so a stray touch doesn't stop the workout.
@@ -195,6 +216,8 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     setTimeout(() => { if (!ended) $('end').textContent = 'End workout'; }, 3000);
   });
 
-  showSegment();
+  // Picking up after the app was closed: show where we were quietly, then let the clock catch up.
+  showSegment(!!resume);
+  if (pausedAt) $('pause').textContent = 'Resume';
   tick();
 }

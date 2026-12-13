@@ -298,7 +298,7 @@ async function logRunSheet(s, result) {
   const linked = s.run.activityId ? get('activities', s.run.activityId) : null;
   const prev = linked && linked.date === s.date ? linked : null;
   const isTrial = day.type === 'trial';
-  const elapsed = result?.elapsed || prev?.duration || totalSecs(segs);
+  const elapsed = prev?.duration || result?.elapsed || totalSecs(segs);
   const est = prev?.distance || estimateDistance(segs, result?.trialSecs || 0, u);
   const mile = result?.trialSecs || s.run.mileTime || 0;
   const { value, form } = await sheet({
@@ -320,10 +320,21 @@ async function logRunSheet(s, result) {
     buttons: [{ label: 'Save run', value: 'save', cls: 'primary' }, { label: 'Skip', value: null }],
   });
   if (value !== 'save') return;
-  const distance = Math.round(num(form.distance) * 100) / 100;
-  const duration = Math.round(num(form.minutes) * 60);
-  const date = form.date && form.date <= dateKey() ? form.date : s.date;
-  let activityId = prev ? prev.id : null;
+  const fresh = saveRun(s, {
+    distance: Math.round(num(form.distance) * 100) / 100,
+    duration: Math.round(num(form.minutes) * 60),
+    date: form.date && form.date <= dateKey() ? form.date : s.date,
+    done: form.done === 'on',
+    mileTime: isTrial ? parsePace(form.mile) || 0 : 0,
+  });
+  toast(fresh.run.done ? `Day ${fresh.run.day} done 🏃` : `Run saved. Day ${fresh.run.day} is NOT marked done.`, 4500);
+}
+
+// Record a run for a program day: the Walks & runs entry (one per date) and the day's status.
+function saveRun(s, { distance, duration, date, done, mileTime }) {
+  const plan = get('plans', s.planId);
+  const linked = s.run.activityId ? get('activities', s.run.activityId) : null;
+  let activityId = linked && linked.date === s.date ? linked.id : null;
   if (distance || duration) {
     const a = upsert('activities', {
       ...(activityId ? { id: activityId } : {}),
@@ -333,25 +344,79 @@ async function logRunSheet(s, result) {
   }
   const fresh = get('sessions', s.id);
   fresh.date = date;
-  fresh.run = { ...fresh.run, done: form.done === 'on', activityId, mileTime: isTrial ? parsePace(form.mile) || 0 : 0 };
-  upsert('sessions', fresh);
-  toast(fresh.run.done ? `Day ${s.run.day} done 🏃` : `Run saved. Day ${s.run.day} is NOT marked done.`, 4500);
+  fresh.run = { ...fresh.run, done, activityId, mileTime: mileTime || 0 };
+  return upsert('sessions', fresh);
+}
+
+// The guided workout ended: save it straight away (so it counts even if the log sheet is
+// closed, or iOS closes the app), then show the sheet to adjust the details.
+function workoutEnded(sessionId, result) {
+  const s = get('sessions', sessionId);
+  if (!s) return;
+  const plan = get('plans', s.planId);
+  const day = dayAt(plan, s.run.day) || { type: 'rest' };
+  const segs = segmentsFor(plan, day);
+  const done = result.finished || result.workDone >= 0.5 || s.run.done;
+  if (done || result.elapsed >= 60) {
+    saveRun(s, {
+      distance: estimateDistance(segs, result.trialSecs || 0, plan.paceUnit || 'mi'),
+      duration: result.elapsed,
+      date: s.date,
+      done,
+      mileTime: day.type === 'trial' ? result.trialSecs : 0,
+    });
+    if (done) toast(`Day ${s.run.day} saved as done ✓`, 3000);
+  }
+  return logRunSheet(get('sessions', sessionId), result);
+}
+
+// ---- guided workout that survives iOS closing the app ----------------------------------------
+
+const ACTIVE = 'fittrack:activeRun';
+
+function runGuided(s, resume) {
+  const plan = get('plans', s.planId);
+  const n = runDay(s, plan);
+  const day = dayAt(plan, n);
+  const profile = localStorage.getItem('fittrack:current');
+  runIntervals({
+    title: `Day ${n} · ${describeDay(day)}`,
+    segments: segmentsFor(plan, day),
+    unit: plan.paceUnit || 'mi',
+    say,
+    resume,
+    onState: (st) => {
+      try {
+        if (st) localStorage.setItem(ACTIVE, JSON.stringify({ profile, sessionId: s.id, ...st }));
+        else localStorage.removeItem(ACTIVE);
+      } catch { /* storage full: carry on without resume */ }
+    },
+    onExit: (result) => workoutEnded(s.id, result),
+  });
+}
+
+// On app start: if a guided workout was running when the app closed, pick it up again. The clock
+// keeps counting, so if it would already have finished, it ends (and is saved) right away.
+export function resumeActiveRun() {
+  let a = null;
+  try { a = JSON.parse(localStorage.getItem(ACTIVE)); } catch { /* ignore */ }
+  if (!a) return;
+  if (a.profile !== localStorage.getItem('fittrack:current') || !getState()) return; // not this profile (or none loaded)
+  const s = get('sessions', a.sessionId);
+  if (!s || !s.run || s.run.done) {
+    localStorage.removeItem(ACTIVE);
+    return;
+  }
+  location.hash = `#/workout/${s.id}`;
+  runGuided(s, a);
+  toast('Picked up your workout where it left off. Tap the screen to turn the voice back on.', 5000);
+  document.getElementById('overlay').addEventListener('click', () => unlockAudio(), { once: true });
 }
 
 export const runActions = {
   startRun({ el }) {
     unlockAudio();
-    const s = get('sessions', el.dataset.id);
-    const plan = get('plans', s.planId);
-    const n = runDay(s, plan);
-    const day = dayAt(plan, n);
-    runIntervals({
-      title: `Day ${n} · ${describeDay(day)}`,
-      segments: segmentsFor(plan, day),
-      unit: plan.paceUnit || 'mi',
-      say,
-      onExit: (result) => logRunSheet(get('sessions', s.id), result),
-    });
+    runGuided(get('sessions', el.dataset.id));
     return false;
   },
   logRunManual({ el }) { return logRunSheet(get('sessions', el.dataset.id), null); },

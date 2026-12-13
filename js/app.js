@@ -201,6 +201,7 @@ renderTabs();
 addEventListener('hashchange', navigate);
 if (!location.hash) history.replaceState(null, '', '#/today');
 navigate();
+runplan.resumeActiveRun(); // a guided run that was interrupted (e.g. iOS closed the app)
 sync.preload().catch(() => {});
 backgroundSync();
 navigator.storage?.persist?.();
