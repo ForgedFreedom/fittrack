@@ -120,6 +120,12 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     if (ended) return;
     ended = true;
     if (!finished && idx < segments.length) spent[idx] = segElapsed();
+    // Ending during the cool-down still counts as finished: all the running is done.
+    if (!finished && segments.slice(idx).every((x) => x.kind === 'cooldown' || x.kind === 'shift')) finished = true;
+    // Share of the run/sprint/trial stretches that were reached (for "count as done").
+    const isWork = (x) => x.kind === 'run' || x.kind === 'sprint' || x.kind === 'trial';
+    const work = segments.filter(isWork).length;
+    const workDone = work ? segments.slice(0, finished ? segments.length : idx + 1).filter(isWork).length / work : 1;
     cancelAnimationFrame(raf);
     root.classList.remove('open');
     root.innerHTML = '';
@@ -128,6 +134,7 @@ export function runIntervals({ title, segments, unit = 'mi', say, onExit }) {
     const trialIdx = segments.findIndex((s) => s.kind === 'trial');
     onExit?.({
       finished,
+      workDone,
       elapsed: Math.round(spent.reduce((a, b) => a + b, 0)),
       trialSecs: trialIdx >= 0 ? Math.round(spent[trialIdx]) : 0,
     });

@@ -294,7 +294,9 @@ async function logRunSheet(s, result) {
   const u = plan.paceUnit || 'mi';
   const day = dayAt(plan, s.run.day) || { type: 'rest' };
   const segs = segmentsFor(plan, day);
-  const prev = s.run.activityId ? get('activities', s.run.activityId) : null;
+  // Only the run logged for this same date is edited; a redo on another date gets its own entry.
+  const linked = s.run.activityId ? get('activities', s.run.activityId) : null;
+  const prev = linked && linked.date === s.date ? linked : null;
   const isTrial = day.type === 'trial';
   const elapsed = result?.elapsed || prev?.duration || totalSecs(segs);
   const est = prev?.distance || estimateDistance(segs, result?.trialSecs || 0, u);
@@ -311,25 +313,29 @@ async function logRunSheet(s, result) {
           <input name="minutes" type="number" inputmode="decimal" min="0" step="any" value="${Math.round((elapsed / 60) * 10) / 10}"></label>
       </div>
       <p class="muted small">Distance is an estimate. Use the treadmill's display if it shows one.</p>
+      <label class="field"><span>Date</span>
+        <input name="date" type="date" value="${esc(s.date)}" max="${dateKey()}"></label>
       <label class="field inline"><span>Count day ${s.run.day} as done</span>
-        <span class="switch"><input type="checkbox" name="done" ${!result || result.finished || s.run.done ? 'checked' : ''}><span></span></span></label>`,
+        <span class="switch"><input type="checkbox" name="done" ${!result || result.finished || result.workDone >= 0.5 || s.run.done ? 'checked' : ''}><span></span></span></label>`,
     buttons: [{ label: 'Save run', value: 'save', cls: 'primary' }, { label: 'Skip', value: null }],
   });
   if (value !== 'save') return;
   const distance = Math.round(num(form.distance) * 100) / 100;
   const duration = Math.round(num(form.minutes) * 60);
-  let activityId = s.run.activityId;
+  const date = form.date && form.date <= dateKey() ? form.date : s.date;
+  let activityId = prev ? prev.id : null;
   if (distance || duration) {
     const a = upsert('activities', {
-      ...(activityId && get('activities', activityId) ? { id: activityId } : {}),
-      type: 'Run', date: s.date, distance, duration, notes: `${plan.name} · Day ${s.run.day}`,
+      ...(activityId ? { id: activityId } : {}),
+      type: 'Run', date, distance, duration, notes: `${plan.name} · Day ${s.run.day}`,
     });
     activityId = a.id;
   }
   const fresh = get('sessions', s.id);
+  fresh.date = date;
   fresh.run = { ...fresh.run, done: form.done === 'on', activityId, mileTime: isTrial ? parsePace(form.mile) || 0 : 0 };
   upsert('sessions', fresh);
-  toast(fresh.run.done ? `Day ${s.run.day} done 🏃` : 'Run saved');
+  toast(fresh.run.done ? `Day ${s.run.day} done 🏃` : `Run saved. Day ${s.run.day} is NOT marked done.`, 4500);
 }
 
 export const runActions = {
